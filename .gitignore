@@ -12,6 +12,9 @@ ENV/
 # Env / secrets
 .env
 
+# Eval run reports (local tuning artifacts)
+backend/evals/results/*.json
+
 # OS / editors
 .DS_Store
 .vscode/
