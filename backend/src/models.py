@@ -43,6 +43,24 @@ class LlmUsageEvent(Base):
     )
 
 
+class RegeneratedContent(Base):
+    __tablename__ = "regenerated_contents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    search_entry_id: Mapped[int] = mapped_column(
+        ForeignKey("search_entries.id"), nullable=False, index=True
+    )
+    research_brief: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    outline: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    sections: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    outline_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    outline_revisions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outline_feedback: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    search_entry: Mapped["SearchEntry"] = relationship(back_populates="regenerated_responses")
+
+
 class BlogContent(Base):
     __tablename__ = "blog_contents"
 
@@ -78,5 +96,7 @@ class SearchEntry(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
-
     content: Mapped[BlogContent] = relationship(lazy="joined")
+    regenerated_responses: Mapped[list["RegeneratedContent"]] = relationship(
+        back_populates="search_entry", cascade="all, delete-orphan"
+    )
