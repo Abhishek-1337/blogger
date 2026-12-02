@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import joinedload
 
-from src.models import BlogContent, LlmUsageEvent, SearchEntry, User
+from src.models import BlogContent, LlmUsageEvent, RegeneratedContent, SearchEntry, User
 
 load_dotenv()
 
@@ -147,6 +147,49 @@ async def _get_or_create_blog_content(session, data: dict) -> BlogContent:
         if existing is None:
             raise
         return existing
+
+async def find_existing_entry(
+    search_entry_id: int, user_id: int | None = None
+) -> SearchEntry | None:
+    """Return the SearchEntry for regeneration, scoped to its owner when given."""
+    async with SessionLocal() as session:
+        entry = await session.get(SearchEntry, search_entry_id)
+        if entry is None:
+            return None
+        if user_id is not None and entry.user_id != user_id:
+            return None
+        return entry
+
+
+async def save_regenerated_content(search_entry_id: int, data: dict) -> int:
+    """Persist one regenerated version of a SearchEntry's blog; original content is untouched."""
+    async with SessionLocal() as session:
+        regenerated = RegeneratedContent(
+            search_entry_id=search_entry_id,
+            research_brief=data.get("research_brief", ""),
+            outline=data.get("outline", []),
+            sections=data.get("sections", []),
+            outline_approved=data.get("outline_approved", False),
+            outline_revisions=data.get("outline_revisions", 0),
+            outline_feedback=data.get("outline_feedback", ""),
+        )
+        session.add(regenerated)
+        await session.commit()
+        await session.refresh(regenerated)
+        return regenerated.id
+
+
+async def get_latest_regenerated_content(
+    search_entry_id: int,
+) -> RegeneratedContent | None:
+    async with SessionLocal() as session:
+        result = await session.execute(
+            select(RegeneratedContent)
+            .where(RegeneratedContent.search_entry_id == search_entry_id)
+            .order_by(desc(RegeneratedContent.id))
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
 
 
 async def find_or_link_entry_by_query(query: str, user_id: int) -> int | None:
