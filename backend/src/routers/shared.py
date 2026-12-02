@@ -38,6 +38,19 @@ def to_user_out(user: User) -> UserOut:
     return UserOut(id=user.id, email=user.email, name=user.name, picture=user.picture)
 
 
+def to_regenerated_response(entry: SearchEntry, regenerated) -> BlogResponse:
+    return BlogResponse(
+        id=entry.id,
+        query=entry.query,
+        research_brief=regenerated.research_brief,
+        outline=list(regenerated.outline or []),
+        sections=list(regenerated.sections or []),
+        outline_approved=regenerated.outline_approved,
+        outline_revisions=regenerated.outline_revisions,
+        outline_feedback=regenerated.outline_feedback,
+    )
+
+
 def to_blog_response(entry: SearchEntry) -> BlogResponse:
     content = entry.content
     return BlogResponse(
