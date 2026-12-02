@@ -18,6 +18,8 @@ class LoginResponse(BaseModel):
     token: str
     user: UserOut
 
+class RegenerateBlogRequest(BaseModel):
+    blog_id: str = Field(min_length=1)
 
 class BlogRequest(BaseModel):
     query: str = Field(min_length=1)
@@ -35,6 +37,7 @@ class TaskStatusResponse(BaseModel):
     stage: str | None = None
     message: str | None = None
     entry_id: int | None = None
+    regenerated_id: int | None = None
     outline_approved: bool | None = None
     total_tokens: int | None = None
     est_cost_usd: float | None = None
