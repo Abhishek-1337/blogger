@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from main import app
 from src import db as db_module
 from src.auth import get_current_user
-from src.models import BlogContent, SearchEntry
+from src.models import BlogContent, RegeneratedContent, SearchEntry
 import src.routers.blog as blog_router
 
 
@@ -106,6 +106,96 @@ class BlogQueueTest(unittest.TestCase):
         self.assertEqual(detail.json()["outline"], ["Intro"])
         self.assertTrue(detail.json()["outline_approved"])
 
+    def test_regenerate_queues_task_for_owned_entry(self):
+        entry = SimpleNamespace(id=7, query="hello", user_id=1)
+
+        async def _found(entry_id, user_id):
+            return entry if (entry_id == 7 and user_id == 1) else None
+
+        delay = Mock(return_value=SimpleNamespace(id="task-456"))
+        with (
+            patch.object(blog_router, "find_existing_entry", _found),
+            patch.object(blog_router.regenerate_blog_task, "delay", delay),
+        ):
+            r = self.client.put("/blog/regenerate", json={"blog_id": "7"})
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual(
+            r.json(), {"task_id": "task-456", "status": "queued", "entry_id": 7}
+        )
+        delay.assert_called_once_with("hello", 7, 1)
+
+    def test_regenerate_missing_entry_returns_404(self):
+        async def _missing(*a, **k):
+            return None
+
+        delay = Mock(return_value=SimpleNamespace(id="task-456"))
+        with (
+            patch.object(blog_router, "find_existing_entry", _missing),
+            patch.object(blog_router.regenerate_blog_task, "delay", delay),
+        ):
+            r = self.client.put("/blog/regenerate", json={"blog_id": "999"})
+        self.assertEqual(r.status_code, 404)
+        delay.assert_not_called()
+
+    def test_regenerate_non_numeric_id_returns_422(self):
+        delay = Mock(return_value=SimpleNamespace(id="task-456"))
+        with patch.object(blog_router.regenerate_blog_task, "delay", delay):
+            r = self.client.put("/blog/regenerate", json={"blog_id": "abc"})
+        self.assertEqual(r.status_code, 422)
+        delay.assert_not_called()
+
+    def test_regenerate_empty_id_returns_422(self):
+        r = self.client.put("/blog/regenerate", json={"blog_id": "   "})
+        self.assertIn(r.status_code, (400, 422))
+
+    def test_get_regenerated_returns_latest_version(self):
+        from datetime import datetime, timezone
+
+        content = BlogContent(
+            id=10,
+            hashed_key=db_module.query_key_hash("hello"),
+            query="hello",
+            research_brief="old brief",
+            outline=["Old"],
+            sections=[{"title": "Old", "bullets": ["x"]}],
+            outline_approved=True,
+            outline_revisions=1,
+            outline_feedback="Approved",
+        )
+        entry = SearchEntry(
+            id=7,
+            user_id=1,
+            content_id=10,
+            query="hello",
+            created_at=datetime(2026, 11, 26, tzinfo=timezone.utc),
+            content=content,
+        )
+        regenerated = RegeneratedContent(
+            id=3,
+            search_entry_id=7,
+            research_brief="new brief",
+            outline=["New"],
+            sections=[{"title": "New", "bullets": ["y"]}],
+            outline_approved=False,
+            outline_revisions=2,
+            outline_feedback="Needs work",
+        )
+
+        async def _get(entry_id, user_id):
+            return entry if (entry_id == 7 and user_id == 1) else None
+
+        async def _latest(entry_id):
+            return regenerated if entry_id == 7 else None
+
+        with (
+            patch.object(blog_router, "get_search_entry", _get),
+            patch.object(blog_router, "get_latest_regenerated_content", _latest),
+        ):
+            r = self.client.get("/searches/7/regenerated")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["research_brief"], "new brief")
+        self.assertEqual(r.json()["outline"], ["New"])
+
     def test_task_status_success(self):
         with patch.object(
             blog_router,
@@ -186,6 +276,7 @@ class _FakeSession:
     added = []
     committed = False
     next_id = 100
+    get_result = None
 
     async def __aenter__(self):
         return self
@@ -207,6 +298,14 @@ class _FakeSession:
 
     async def commit(self):
         _FakeSession.committed = True
+
+    async def get(self, model, pk):
+        return _FakeSession.get_result
+
+    async def refresh(self, obj):
+        if getattr(obj, "id", None) is None:
+            _FakeSession.next_id += 1
+            obj.id = _FakeSession.next_id
 
     async def execute(self, stmt):
         _FakeSession.captured.append(stmt)
@@ -373,6 +472,117 @@ class SaveSearchEntryTest(unittest.TestCase):
         self.assertIsInstance(entry, SearchEntry)
         self.assertEqual(entry.user_id, 4)
         self.assertEqual(entry.content_id, 88)
+
+
+class FindExistingEntryTest(unittest.TestCase):
+    def setUp(self):
+        _FakeSession.captured = []
+        _FakeSession.row = None
+        _FakeSession.execute_results = []
+        _FakeSession.added = []
+        _FakeSession.committed = False
+        _FakeSession.get_result = None
+
+    def _run(self, entry_id, user_id):
+        with patch.object(db_module, "SessionLocal", lambda: _FakeSession()):
+            return asyncio.run(db_module.find_existing_entry(entry_id, user_id))
+
+    def test_returns_entry_for_owner(self):
+        entry = SimpleNamespace(id=7, user_id=1, query="hello")
+        _FakeSession.get_result = entry
+        self.assertIs(self._run(7, 1), entry)
+
+    def test_returns_none_for_other_user(self):
+        _FakeSession.get_result = SimpleNamespace(id=7, user_id=2, query="hello")
+        self.assertIsNone(self._run(7, 1))
+
+    def test_returns_none_when_missing(self):
+        _FakeSession.get_result = None
+        self.assertIsNone(self._run(999, 1))
+
+
+class RegeneratedContentDbTest(unittest.TestCase):
+    def setUp(self):
+        _FakeSession.captured = []
+        _FakeSession.row = None
+        _FakeSession.execute_results = []
+        _FakeSession.added = []
+        _FakeSession.committed = False
+        _FakeSession.next_id = 300
+
+    def test_save_regenerated_content_creates_new_row(self):
+        with patch.object(db_module, "SessionLocal", lambda: _FakeSession()):
+            new_id = asyncio.run(
+                db_module.save_regenerated_content(
+                    7,
+                    {
+                        "research_brief": "new brief",
+                        "outline": ["A"],
+                        "sections": [{"title": "A", "bullets": ["b"]}],
+                        "outline_approved": True,
+                        "outline_revisions": 1,
+                        "outline_feedback": "Good",
+                    },
+                )
+            )
+        self.assertEqual(new_id, 301)
+        self.assertEqual(len(_FakeSession.added), 1)
+        saved = _FakeSession.added[0]
+        self.assertIsInstance(saved, RegeneratedContent)
+        self.assertEqual(saved.search_entry_id, 7)
+        self.assertEqual(saved.research_brief, "new brief")
+        self.assertTrue(_FakeSession.committed)
+
+    def test_get_latest_regenerated_content(self):
+        latest = RegeneratedContent(id=3, search_entry_id=7, research_brief="new")
+        _FakeSession.execute_results = [_FakeResult(None, scalar=latest)]
+        with patch.object(db_module, "SessionLocal", lambda: _FakeSession()):
+            result = asyncio.run(db_module.get_latest_regenerated_content(7))
+        self.assertIs(result, latest)
+        self.assertIn("desc", str(_FakeSession.captured[-1]).lower())
+
+
+class RegenerateWorkerTest(unittest.TestCase):
+    def test_run_and_persist_regeneration_saves_new_version(self):
+        import src.worker as worker_module
+
+        saved = {}
+
+        async def _fake_graph(query, on_progress=None):
+            return (
+                {
+                    "research_brief": "new brief",
+                    "outline": ["A"],
+                    "sections": [{"title": "A", "bullets": ["b"]}],
+                    "outline_approved": True,
+                    "outline_revisions": 1,
+                    "outline_feedback": "",
+                },
+                [],
+            )
+
+        async def _save(entry_id, data):
+            saved["entry_id"] = entry_id
+            saved["data"] = data
+            return 9
+
+        async def _usage(events, user_id, entry_id):
+            saved["usage_entry_id"] = entry_id
+            return 0
+
+        with (
+            patch.object(worker_module, "arun_blog_with_usage", _fake_graph),
+            patch.object(worker_module, "save_regenerated_content", _save),
+            patch.object(worker_module, "save_usage_events", _usage),
+        ):
+            result = asyncio.run(
+                worker_module._run_and_persist_regeneration("hello", 7, 1)
+            )
+        self.assertEqual(result["entry_id"], 7)
+        self.assertEqual(result["regenerated_id"], 9)
+        self.assertEqual(saved["entry_id"], 7)
+        self.assertEqual(saved["data"]["research_brief"], "new brief")
+        self.assertEqual(saved["usage_entry_id"], 7)
 
 
 if __name__ == "__main__":
