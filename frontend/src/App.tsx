@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchBlog, fetchSearch, fetchSearches } from "./api";
+import { fetchBlog, fetchSearch, fetchSearches, regenerateBlog } from "./api";
 import { AuthProvider, GoogleSignInButton, useAuth } from "./auth";
 import type { BlogResponse, SearchSummary } from "./types";
 import Composer from "./components/Composer";
@@ -111,6 +111,7 @@ function Workspace() {
   const [viewingSaved, setViewingSaved] = useState(false);
   const [libraryCollapsed, setLibraryCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
   const [resultView, setResultView] = useState<"outline" | "research" | "editor">("outline");
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -182,6 +183,22 @@ function Workspace() {
     } finally { setSelectingId(null); }
   }
 
+  async function regenerate() {
+    const entryId = result?.id ?? selectedId;
+    if (entryId == null) { setError("Save this post before regenerating."); return; }
+    if (!token) { setError("Please sign in again."); return; }
+    setError(""); setActiveStage(0); setRegenerating(true); setMenuOpen(false);
+    try {
+      const data = await regenerateBlog(entryId, API_URL, token, (stage) => {
+        const idx = STAGE_KEYS.indexOf(stage);
+        if (idx >= 0) setActiveStage(idx);
+      });
+      setResult(data); setSelectedId(data.id ?? entryId); setViewingSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Regeneration failed. Please try again.");
+    } finally { setRegenerating(false); }
+  }
+
   async function copyResult() {
     if (!result) return;
     try { await navigator.clipboard.writeText(toMarkdown(result)); setCopied(true); } catch { setError("Couldn't copy — your browser blocked clipboard access."); }
@@ -200,12 +217,12 @@ function Workspace() {
   }
 
   const sidebarBody = (
-    <History entries={history} loading={historyLoading} unavailable={historyUnavailable} disabled={busy} selectingId={selectingId} selectedId={selectedId} onSelect={openEntry} onRetry={loadHistory} />
+    <History entries={history} loading={historyLoading} unavailable={historyUnavailable} disabled={busy || regenerating} selectingId={selectingId} selectedId={selectedId} onSelect={openEntry} onRetry={loadHistory} />
   );
 
   return (
     <Shell onMenu={() => setSidebarOpen(true)} onSignOut={signOut} newSearch={newSearch} sidebarBody={sidebarBody} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} count={history.length} sidebarCollapsed={viewingSaved && libraryCollapsed} onHideLibrary={viewingSaved ? () => { setLibraryCollapsed(true); setSidebarOpen(false); } : undefined}>
-      {!viewingSaved && <Composer query={query} busy={busy} error={error} compact={!!result} onQueryChange={setQuery} onSubmit={generate} />}
+      {!viewingSaved && <Composer query={query} busy={busy || regenerating} error={error} compact={!!result} onQueryChange={setQuery} onSubmit={generate} />}
       {viewingSaved && error && (
         <p role="alert" className="flex items-start gap-2 rounded-xl border border-clay/25 bg-[#fbf0ec] px-4 py-3 text-sm text-clay dark:border-rose/25 dark:bg-rose/[0.08] dark:text-rose">
           <span aria-hidden="true" className="mt-0.5 font-bold">!</span><span>{error}</span>
@@ -223,16 +240,19 @@ function Workspace() {
         </div>
       )}
 
-      {busy && <ProgressPill stages={STAGES} active={activeStage} />}
+      {(busy || regenerating) && <ProgressPill stages={STAGES} active={activeStage} />}
       {!busy && !result && <HowItWorks />}
 
       {result && (
         <section ref={resultsRef} className="mt-8 animate-rise scroll-mt-20">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="min-w-0">
-              <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-ochre dark:text-ochrebright">Your post</p>
-              <h2 className="mt-1 truncate font-serif text-[28px] font-bold leading-tight tracking-tight" title={result.query}>{result.query}</h2>
-            </div>
+          <div className="flex items-center justify-between gap-3">
+            <p className="font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-ochre dark:text-ochrebright">Your post</p>
+            <div className="flex items-center gap-2">
+            <button type="button" onClick={() => { void regenerate(); }} disabled={regenerating || busy || result.id == null}
+              className="inline-flex items-center gap-2 rounded-lg bg-pine px-3.5 py-2 text-sm font-semibold text-white shadow-card transition hover:bg-pinedeep disabled:cursor-not-allowed disabled:opacity-60 dark:bg-sage dark:text-[#16241b] dark:hover:bg-[#b9e4cb]">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={regenerating ? "animate-spin" : undefined}><path d="M17 10a7 7 0 1 1-2.05-4.95" /><path d="M17 3v4h-4" /></svg>
+              {regenerating ? "Regenerating…" : "Regenerate"}
+            </button>
             <div ref={menuRef} className="relative">
               <button type="button" aria-haspopup="menu" aria-expanded={menuOpen} aria-label="Post actions" onClick={() => setMenuOpen((v) => !v)}
                 className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-white text-ink shadow-card transition hover:bg-wash dark:border-white/10 dark:bg-panel dark:text-white dark:hover:bg-white/[0.07]">
@@ -241,11 +261,14 @@ function Workspace() {
               {menuOpen && (
                 <div role="menu" aria-label="Post actions" className="absolute right-0 z-20 mt-2 w-44 overflow-hidden rounded-xl border border-line bg-white py-1 shadow-lift dark:border-white/10 dark:bg-panel">
                   <button type="button" role="menuitem" onClick={() => { void copyResult(); setMenuOpen(false); }} className="block w-full px-4 py-2 text-left text-sm font-medium transition hover:bg-wash dark:hover:bg-white/[0.07]">{copied ? "Copied ✓" : "Copy markdown"}</button>
+                  <button type="button" role="menuitem" onClick={() => { void regenerate(); setMenuOpen(false); }} disabled={regenerating || busy} className="block w-full px-4 py-2 text-left text-sm font-semibold text-pine transition hover:bg-wash disabled:cursor-not-allowed disabled:opacity-60 dark:text-sage dark:hover:bg-white/[0.07]">{regenerating ? "Regenerating…" : "Regenerate"}</button>
                   <button type="button" role="menuitem" onClick={() => { downloadResult(); setMenuOpen(false); }} className="block w-full px-4 py-2 text-left text-sm font-medium transition hover:bg-wash dark:hover:bg-white/[0.07]">Download .md</button>
                 </div>
               )}
             </div>
+            </div>
           </div>
+          <h2 className="mt-2 truncate font-serif text-[28px] font-bold leading-tight tracking-tight" title={result.query}>{result.query}</h2>
           <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Result views">
             {([
               { key: "outline", label: "Outline" },
