@@ -39,5 +39,9 @@ export interface TaskStatus {
   stage?: string | null;
   message?: string | null;
   entry_id?: number | null;
+  regenerated_id?: number | null;
+  outline_approved?: boolean | null;
+  total_tokens?: number | null;
+  est_cost_usd?: number | null;
   error?: string | null;
 }
